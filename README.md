@@ -8,25 +8,34 @@ El simulador permite evaluar y comparar algoritmos de enrutamiento y asignación
 
 ## 🚀 Puesta en Funcionamiento Rápida
 
-Copia y pega los siguientes comandos directamente en tu terminal para descargar, configurar y ejecutar el demostrador:
+### En Linux (Recomendado/Automatizado)
+Copia y pega los siguientes comandos en tu terminal. El script configurará el entorno e instalará las dependencias de forma automática:
 
 ```bash
 # 1. Clonar el repositorio
-git clone https://github.com/blaziing/rsa-rl-refefo.git
+git clone https://github.com/Blaziing/rsa-rl-refefo.git
 cd rsa-rl-refefo
 
-# 2. Crear entorno virtual
-python3 -m venv venv
-source venv/bin/activate
-
-# 3. Instalar las dependencias
-pip install -r requirements.txt
-
-# 4. Ejecutar la interfaz interactiva (demostrador)
-python run_demo.py
+# 2. Ejecutar el lanzador automático
+./run.sh
 ```
 
-*Nota para Windows: Reemplaza `source venv/bin/activate` por `venv\Scripts\activate`.*
+### En Windows u Otros (Manual)
+Si prefieres configurar el entorno virtual de forma manual o estás en Windows:
+
+```bash
+# 1. Clonar el repositorio
+git clone https://github.com/Blaziing/rsa-rl-refefo.git
+cd rsa-rl-refefo
+
+# 2. Crear e iniciar entorno virtual
+python3 -m venv venv
+source venv/bin/activate  # En Windows usa: venv\Scripts\activate
+
+# 3. Instalar dependencias y ejecutar
+pip install -r requirements.txt
+python run_demo.py
+```
 
 ---
 
@@ -89,12 +98,11 @@ rsa-rl-refefo/
 ├── tests/                 # Suite de tests unitarios del proyecto
 ├── results/               # Modelos guardados y evaluados
 │   └── models/
-│       ├── 1MV8.zip                          # Modelo global entrenado
-│       └── Buenos Aires/
-│           └── algo3.zip                     # Modelo regional de Buenos Aires
+│       └── 1MV8.zip                          # Modelo global pre-entrenado
 │
 ├── requirements.txt       # Librerías de Python requeridas (stable-baselines3, rich, questionary, networkx, etc.)
 ├── .gitignore             # Configuración de archivos excluidos en Git
+├── run.sh                 # Lanzador automático de entorno virtual y simulación para Linux
 └── README.md              # Documentación del proyecto (este archivo)
 ```
 
