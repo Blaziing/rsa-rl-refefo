@@ -8,8 +8,7 @@ El simulador permite evaluar y comparar algoritmos de enrutamiento y asignación
 
 ## 🚀 Puesta en Funcionamiento Rápida
 
-### En Linux (Recomendado/Automatizado)
-Copia y pega los siguientes comandos en tu terminal. El script configurará el entorno e instalará las dependencias de forma automática:
+Copia y pega los siguientes comandos en tu terminal para descargar y ejecutar el demostrador (el script configurará el entorno e instalará las dependencias de forma automática):
 
 ```bash
 # 1. Clonar el repositorio
@@ -18,23 +17,6 @@ cd rsa-rl-refefo
 
 # 2. Ejecutar el lanzador automático
 ./run.sh
-```
-
-### En Windows u Otros (Manual)
-Si prefieres configurar el entorno virtual de forma manual o estás en Windows:
-
-```bash
-# 1. Clonar el repositorio
-git clone https://github.com/Blaziing/rsa-rl-refefo.git
-cd rsa-rl-refefo
-
-# 2. Crear e iniciar entorno virtual
-python3 -m venv venv
-source venv/bin/activate  # En Windows usa: venv\Scripts\activate
-
-# 3. Instalar dependencias y ejecutar
-pip install -r requirements.txt
-python run_demo.py
 ```
 
 ---
@@ -105,27 +87,3 @@ rsa-rl-refefo/
 ├── run.sh                 # Lanzador automático de entorno virtual y simulación para Linux
 └── README.md              # Documentación del proyecto (este archivo)
 ```
-
----
-
-## ⚙️ Especificaciones de Transmisión Óptica
-
-* **Banda de Operación:** Banda C completa (191.3 THz a 196.1 THz), dividida en 304 slots de 12.5 GHz cada uno.
-* **Modelo Flex-Grid (ITU-T G.694.1):** Adaptación dinámica de ancho de banda según bitrate y modulación:
-
-| Bitrate (Gbps) | Modulación | Slots requeridos | Ancho de banda (GHz) |
-|---|---|---|---|
-| 100 | DP-QPSK | 4 | 50.0 |
-| 200 | DP-16QAM | 4 | 50.0 |
-| 300 | DP-8QAM | 8 | 100.0 |
-| 400 | DP-16QAM | 8 | 100.0 |
-
----
-
-## 🏆 Función de Recompensa del Agente
-
-La recompensa de RL se optimiza combinando múltiples objetivos ponderados:
-
-$$Reward = w_{acc} \cdot R_{acceptance} + w_{gsnr} \cdot R_{gsnr} + w_{osnr} \cdot R_{osnr} + w_{dist} \cdot R_{distance} + w_{occ} \cdot R_{occupancy} - w_{frag} \cdot R_{fragmentation}$$
-
-Todos los pesos son modificables en [src/config.py](file:///home/tomi/Documents/rsa-rl-refefo/src/config.py).
