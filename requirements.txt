@@ -17,7 +17,7 @@ stable-baselines3>=2.2.0
 torch>=2.1.0
 
 # ── GNPy (cálculo óptico) ──────────────────────────────────────────────────────
-gnpy @ git+https://github.com/Telecominfraproject/oopt-gnpy.git@main
+# gnpy @ git+https://github.com/Telecominfraproject/oopt-gnpy.git@master
 # Alternativa via pip si está disponible:
 # gnpy>=2.9.0
 
@@ -32,3 +32,5 @@ pytest-cov>=4.1.0
 # ── Utilidades ────────────────────────────────────────────────────────────────
 tqdm>=4.66.0
 pyyaml>=6.0.1
+rich>=13.0.0
+questionary>=2.0.0

@@ -42,7 +42,7 @@ from gymnasium import spaces
 from src.config import ENV, FLEX_GRID, LOGGING_CONFIG, REWARD, ROUTING
 from src.demands import Demand, DemandManager
 from src.gnpy_interface import GNPyInterface
-from src.metrics import MetricsCollector
+from src.metrics import AssignmentEvent, MetricsCollector
 from src.rsa import CandidateBlock, RSAManager
 from src.spectrum import SpectrumManager
 from src.topology import TopologyManager
@@ -76,6 +76,7 @@ class REFEFOEnv(gym.Env):
         render_mode: Optional[str] = None,
         seed: Optional[int] = None,
         region_name: Optional[str] = None,
+        congest_with_base: bool = True,
     ) -> None:
         """Inicializa el entorno REFEFOEnv.
 
@@ -88,12 +89,14 @@ class REFEFOEnv(gym.Env):
             render_mode: Modo de renderizado ('human' o None).
             seed: Semilla para reproducibilidad.
             region_name: Opcional, nombre de la región a restringir en asignación.
+            congest_with_base: Si True, pre-asigna las demandas de Demanda_Base.csv como tráfico de fondo fijo.
         """
         super().__init__()
 
         self.render_mode = render_mode
         self._seed = seed or ENV.seed
         self._shuffle_demands = shuffle_demands
+        self.congest_with_base = congest_with_base
 
         # ── Inicializar topología ──────────────────────────────────────────
         logger.info("Inicializando entorno REFEFOEnv...")
@@ -180,6 +183,7 @@ class REFEFOEnv(gym.Env):
         self._current_candidates: List[List[CandidateBlock]] = []
         self._episode_demands_processed: int = 0
         self._demand_iterator = iter(self.demand_manager)
+        self.base_events: List[AssignmentEvent] = []
 
         logger.info(
             "REFEFOEnv listo. Demandas: %d, obs_dim=%d, action_dim=%d.",
@@ -213,6 +217,9 @@ class REFEFOEnv(gym.Env):
 
         # Resetear estado de la red
         self.rsa.reset()
+        self.base_events = []
+        if self.congest_with_base:
+            self._preallocate_base_demands()
         self.metrics.reset()
 
         # Resetear iterador de demandas
@@ -623,6 +630,197 @@ class REFEFOEnv(gym.Env):
             print(state_str)
             return None
         return state_str
+
+    def _preallocate_base_demands(self) -> None:
+        """Carga y pre-asigna las demandas de Demanda_Base.csv en el espectro.
+        
+        Estas demandas actúan como tráfico de fondo fijo/continuo que no cambia
+        en el tiempo. Se les asignan IDs negativos para evitar colisiones con las
+        demandas del agente.
+        """
+        import csv
+        import unicodedata
+        import networkx as nx
+        from src.config import DEMANDA_BASE_CSV
+        
+        if not DEMANDA_BASE_CSV.exists():
+            logger.warning("Demanda_Base.csv no encontrado en %s. No se pre-asignará tráfico de fondo.", DEMANDA_BASE_CSV)
+            return
+
+        logger.info("Pre-asignando demandas base de fondo desde %s...", DEMANDA_BASE_CSV)
+        
+        g = self.topology.get_graph()
+        
+        def clean_str(s):
+            if not s:
+                return ""
+            s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode('utf-8')
+            s = s.lower().strip()
+            for char in [".", ",", "(", ")", "-", "_", "/"]:
+                s = s.replace(char, " ")
+            return " ".join(s.split())
+
+        # Crear mapeo de nombre limpio a nodos del grafo
+        clean_to_nodes = {}
+        for node in g.nodes:
+            c = clean_str(node)
+            clean_to_nodes.setdefault(c, []).append(node)
+
+        # Mapeos personalizados
+        custom_clean_map = {
+            clean_str("media agua"): ["Villa Media Agua"],
+            clean_str("paso de los libres"): ["Paso de Los Libres"],
+            clean_str("v mercedes"): ["V. Mercedes"],
+            clean_str("villa mercedes"): ["V. Mercedes"],
+            clean_str("villa langostura"): ["Villa La Angostura"],
+            clean_str("las heras"): ["Colonia Las Heras"],
+            clean_str("jose de san martin"): ["J. de San Martin"],
+            clean_str("nueve de julio"): ["9 De Julio"],
+            clean_str("general alvear"): ["Gral. Alvear"],
+            clean_str("bella vista"): ["Bellavista"],
+            clean_str("mar del plata"): ["Mar Del Plata"],
+            clean_str("aristobulo del valle"): ["Aristobulo del Valle"],
+            clean_str("san antonio de areco"): ["San Antonio De Areco"],
+            clean_str("esperanza"): ["Esperanza (StaCruz)"],
+            clean_str("piedrabuena"): ["Luis Piedrabuena"],
+            clean_str("san julian"): ["Puerto San Julian"],
+            clean_str("tres lagos"): ["Tres lagos"],
+            clean_str("cañada de gomez"): ["Cañada De Gomez"],
+            clean_str("tucuman"): ["San Miguel de Tucuman"],
+            clean_str("san nicolas"): ["San Nicolas de los Arroyos"],
+            clean_str("bariloche"): ["San Carlos de Bariloche"],
+        }
+        for k, v in custom_clean_map.items():
+            clean_to_nodes[k] = v
+
+        def get_candidates(raw_name):
+            c = clean_str(raw_name)
+            matches = []
+            if c in clean_to_nodes:
+                matches.extend(clean_to_nodes[c])
+            for node_c, nodes in clean_to_nodes.items():
+                if node_c != c and (c in node_c or node_c in c):
+                    matches.extend(nodes)
+            return list(set(matches))
+
+        with open(DEMANDA_BASE_CSV, encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for demand_id, row in enumerate(reader):
+                row = {k.strip(): v.strip() for k, v in row.items() if k}
+                try:
+                    bitrate = float(row.get("Velocidad [Gbps]", 0.0))
+                    qty = int(row.get("Cantidad de Enlaces", 1) or 1)
+                    raw_ruta = row.get("Ruta", "")
+                    if not raw_ruta:
+                        continue
+                        
+                    raw_nodes = [n.strip() for n in raw_ruta.replace("->", "-").replace("→", "-").split("-") if n.strip()]
+                    region = row.get("Region", "").strip()
+                    
+                    # Omitir La Paz en la región Centro
+                    skip_indices = set()
+                    for i, n in enumerate(raw_nodes):
+                        if clean_str(n) == clean_str("La Paz") and region == "Centro":
+                            skip_indices.add(i)
+                    cleaned_raw_nodes = [n for i, n in enumerate(raw_nodes) if i not in skip_indices]
+                    
+                    # Obtener candidatos para cada paso
+                    step_candidates = []
+                    for n in cleaned_raw_nodes:
+                        candidates = get_candidates(n)
+                        if not candidates:
+                            raise KeyError(f"No se encontró ningún nodo en el grafo para '{n}'")
+                        step_candidates.append(candidates)
+                        
+                    # Encontrar la combinación que minimiza la distancia total
+                    state = {'min_total_dist': float('inf'), 'best_sequence': []}
+                    
+                    def find_best_seq(curr_step, current_seq, current_dist):
+                        if curr_step == len(step_candidates):
+                            if current_dist < state['min_total_dist']:
+                                state['min_total_dist'] = current_dist
+                                state['best_sequence'] = list(current_seq)
+                            return
+                        for cand in step_candidates[curr_step]:
+                            dist_increment = 0.0
+                            if current_seq:
+                                prev_node = current_seq[-1]
+                                try:
+                                    dist_increment = nx.shortest_path_length(g, prev_node, cand, weight='length_km')
+                                except nx.NetworkXNoPath:
+                                    dist_increment = 100000.0
+                            find_best_seq(curr_step + 1, current_seq + [cand], current_dist + dist_increment)
+                            
+                    find_best_seq(0, [], 0.0)
+                    
+                    best_sequence = state['best_sequence']
+                    if state['min_total_dist'] >= 100000.0:
+                        raise ValueError(f"No se encontró un camino conectado para los nodos {cleaned_raw_nodes}")
+                        
+                    # Reconstruir el camino óptimo reparado
+                    path = [best_sequence[0]]
+                    for next_node in best_sequence[1:]:
+                        curr_node = path[-1]
+                        if g.has_edge(curr_node, next_node):
+                            path.append(next_node)
+                        else:
+                            # Insertar el camino más corto entre ellos
+                            shortest_p = self.topology.get_k_shortest_paths(curr_node, next_node, k=1)[0][0]
+                            path.extend(shortest_p[1:])
+                            
+                    # Calcular longitud y saltos sobre el camino reparado
+                    path_length_km = sum(self.topology.get_edge_length(u, v) for u, v in zip(path[:-1], path[1:]))
+                    num_hops = len(path) - 1
+                    num_slots = self.rsa._slots_for_bitrate(bitrate)
+                    
+                    # No calculamos GSNR ni OSNR para el tráfico de base (fijo)
+                    gsnr_db, osnr_db = 0.0, 0.0
+                    
+                    # Asignar 'qty' portadoras
+                    for q in range(qty):
+                        available = self.spectrum.find_contiguous_blocks(path, num_slots)
+                        if available:
+                            start_slot = available[0][0]
+                            success = self.spectrum.allocate_slots(
+                                path=path,
+                                start_slot=start_slot,
+                                num_slots=num_slots,
+                                demand_id=-(demand_id * 1000 + q + 1)
+                            )
+                            if success:
+                                event = AssignmentEvent(
+                                    demand_id=-(demand_id * 1000 + q + 1),
+                                    accepted=True,
+                                    path_length_km=path_length_km,
+                                    gsnr_db=gsnr_db,
+                                    osnr_db=osnr_db,
+                                    num_hops=num_hops,
+                                    bitrate_gbps=bitrate,
+                                    start_slot=start_slot,
+                                    num_slots=num_slots,
+                                    path=path
+                                )
+                                self.base_events.append(event)
+                            else:
+                                logger.debug("Fallo atómico al pre-asignar canal %d de demanda base %d", q, demand_id)
+                        else:
+                            logger.debug("No hay slots libres para canal %d de demanda base %d (%s -> %s)", 
+                                         q, demand_id, path[0], path[-1])
+                            event = AssignmentEvent(
+                                demand_id=-(demand_id * 1000 + q + 1),
+                                accepted=False,
+                                path_length_km=0.0,
+                                gsnr_db=0.0,
+                                osnr_db=0.0,
+                                num_hops=0,
+                                bitrate_gbps=bitrate,
+                                start_slot=-1,
+                                num_slots=0,
+                                path=[path[0], path[-1]]
+                            )
+                            self.base_events.append(event)
+                except Exception as exc:
+                    logger.warning("Fila ignorada al pre-asignar demanda base %s — %s", row, exc)
 
     def close(self) -> None:
         """Cierra el entorno y libera recursos."""

@@ -97,3 +97,13 @@ class TestREFEFOEnv:
         metrics = env.metrics.get_summary()
         assert metrics["total_demanded"] >= 0
         assert 0.0 <= metrics["blocking_probability"] <= 1.0
+
+    def test_congest_with_base_populates_base_events(self) -> None:
+        """Si congest_with_base=True, base_events debe estar poblado tras reset()."""
+        e = REFEFOEnv(congest_with_base=True, shuffle_demands=False, seed=42)
+        e.reset()
+        assert len(e.base_events) > 0, "No se registraron los eventos de demanda base."
+        # Verificar que todos los IDs sean negativos
+        for event in e.base_events:
+            assert event.demand_id < 0, f"Se encontró un ID de demanda base positivo o cero: {event.demand_id}"
+        e.close()

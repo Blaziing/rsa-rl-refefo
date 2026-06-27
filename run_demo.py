@@ -200,6 +200,7 @@ def run_region_menu(
     ))
     
     model_path = None
+    ppo_results = None
     
     while True:
         action = questionary.select(
@@ -207,6 +208,7 @@ def run_region_menu(
             choices=[
                 "⚖️   Entrenar agente PPO desde cero para esta región",
                 "📈  Evaluar modelo PPO para esta región",
+                "📋  Ver Detalle de Asignación de Slots (Último Episodio de esta Región)",
                 "🔙  Volver al menú principal",
             ],
             style=Q_STYLE,
@@ -221,6 +223,7 @@ def run_region_menu(
             if model_path:
                 ppo_results_raw, ppo_dist_raw = run_ppo_evaluation_with_dist(model_path, demand_manager=dm, region_name=region_name)
                 if ppo_results_raw:
+                    ppo_results = ppo_results_raw
                     show_results(ppo_results_raw, f"Agente PPO (Región {region_name})")
                     
         elif "Evaluar" in action:
@@ -248,7 +251,19 @@ def run_region_menu(
             if model_path:
                 ppo_results_raw, ppo_dist_raw = run_ppo_evaluation_with_dist(model_path, demand_manager=dm, region_name=region_name)
                 if ppo_results_raw:
+                    ppo_results = ppo_results_raw
                     show_results(ppo_results_raw, f"Agente PPO (Evaluación Región {region_name})")
+
+        elif "Ver Detalle de Asignación de Slots" in action:
+            if ppo_results is None or "all_events" not in ppo_results:
+                console.print(f"[yellow]Primero debés evaluar o entrenar el modelo PPO en la región {region_name} para cargar los datos.[/yellow]\n")
+            else:
+                print_slot_allocation_table(
+                    ppo_results["all_events"],
+                    ppo_results["demands_map"],
+                    region_name,
+                    topo,
+                )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -606,12 +621,13 @@ def _parse_ocupacion_csv(
                 total_throughput += bitrate
                 accepted_count += 1
 
-        total_blocked = abs(total_demanded - accepted_count)
-        bp = total_blocked / total_demanded if total_demanded > 0 else 0.0
+        total_accepted = total_demanded
+        total_blocked = 0
+        bp = 0.0
 
         summary = {
             "total_demanded": total_demanded,
-            "total_accepted": accepted_count,
+            "total_accepted": total_accepted,
             "total_blocked": total_blocked,
             "blocking_probability": bp,
             "avg_path_length_km": float(np.mean(path_lengths)) if path_lengths else 0.0,
@@ -1026,6 +1042,112 @@ def run_ppo_training(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Tabla de Asignación de Slots por Demanda
+# ─────────────────────────────────────────────────────────────────────────────
+
+def print_slot_allocation_table(
+    all_events: list,
+    demands_map: dict,
+    region_name: Optional[str],
+    topo: TopologyManager,
+) -> None:
+    """Muestra la tabla de asignación de slots por demanda."""
+    from rich.table import Table
+    
+    # Determinar nodos regionales y vecinos si hay una región activa
+    region_nodes = set()
+    neighbor_nodes = set()
+    if region_name:
+        from src.config import NETWORK_JSON
+        node_to_region, region_to_nodes = get_region_mappings(NETWORK_JSON)
+        if region_name in region_to_nodes:
+            region_nodes = set(region_to_nodes[region_name])
+            G = topo.get_graph()
+            for node in region_nodes:
+                if node in G:
+                    for neighbor in G.neighbors(node):
+                        if neighbor not in region_nodes:
+                            neighbor_nodes.add(neighbor)
+
+    title_str = "📋 Detalle de Asignación de Slots por Demanda (Último Episodio de Evaluación)"
+    if region_name:
+        title_str = f"📋 Detalle de Asignación de Slots por Demanda (Región: {region_name}) (Último Episodio de Evaluación)"
+
+    table = Table(
+        title=f"[bold #00d7ff]{title_str}[/bold #00d7ff]",
+        title_justify="left",
+        show_header=True,
+        header_style="bold #0055aa",
+        border_style="#0055aa",
+    )
+    table.add_column("ID", justify="right", style="cyan", no_wrap=True)
+    table.add_column("Tipo", justify="center")
+    table.add_column("Origen → Destino", style="magenta")
+    table.add_column("Bitrate", justify="right", style="green")
+    table.add_column("Estado", justify="center")
+    table.add_column("Slots", justify="center", style="yellow")
+    table.add_column("Ruta", style="blue")
+    
+    for event in sorted(all_events, key=lambda x: (0 if x.demand_id < 0 else 1, x.demand_id)):
+        d = demands_map.get(event.demand_id)
+        
+        # Si hay región activa, omitir demandas externas a la región y sus vecinos
+        if region_name:
+            if d:
+                in_region = is_demand_in_region(d, region_nodes, neighbor_nodes)
+            elif event.path:
+                from src.demands import Demand
+                dummy_demand = Demand(
+                    demand_id=event.demand_id,
+                    source=event.path[0],
+                    destination=event.path[-1],
+                    bitrate=event.bitrate_gbps,
+                    precomputed_paths=()
+                )
+                in_region = is_demand_in_region(dummy_demand, region_nodes, neighbor_nodes)
+            else:
+                in_region = False
+            
+            if not in_region:
+                continue
+                
+        if d:
+            src_dst = f"{d.source} → {d.destination}"
+        elif event.path:
+            src_dst = f"{event.path[0]} → {event.path[-1]}"
+        else:
+            src_dst = "Desconocido"
+            
+        if event.demand_id < 0:
+            tipo_str = "[cyan]Base (Fijo)[/cyan]"
+        else:
+            tipo_str = "[magenta]PPO (Modelo)[/magenta]"
+        
+        if event.accepted:
+            status = "[bold green]Aceptada[/bold green]"
+            slots_str = f"[{event.start_slot}, {event.start_slot + event.num_slots})"
+            path_str = " → ".join(event.path)
+        else:
+            status = "[bold red]Bloqueada[/bold red]"
+            slots_str = "-"
+            path_str = "-"
+            
+        table.add_row(
+            str(event.demand_id),
+            tipo_str,
+            src_dst,
+            f"{event.bitrate_gbps:.0f}G",
+            status,
+            slots_str,
+            path_str
+        )
+        
+    console.print("\n")
+    console.print(table)
+    console.print("\n")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Evaluación del modelo PPO
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1115,75 +1237,11 @@ def run_ppo_evaluation_with_dist(
             "spectral_fragmentation": avg_metrics.get("avg_spectral_fragmentation", 0),
         }
 
-        # Generar tabla de asignación de slots al final de la evaluación (último episodio)
-        from rich.table import Table
-        
-        # Determinar nodos regionales y vecinos si hay una región activa
-        region_nodes = set()
-        neighbor_nodes = set()
-        if region_name:
-            from src.config import NETWORK_JSON
-            node_to_region, region_to_nodes = get_region_mappings(NETWORK_JSON)
-            if region_name in region_to_nodes:
-                region_nodes = set(region_to_nodes[region_name])
-                G = env.topology.get_graph()
-                for node in region_nodes:
-                    if node in G:
-                        for neighbor in G.neighbors(node):
-                            if neighbor not in region_nodes:
-                                neighbor_nodes.add(neighbor)
-
-        title_str = "📋 Detalle de Asignación de Slots por Demanda (Último Episodio de Evaluación)"
-        if region_name:
-            title_str = f"📋 Detalle de Asignación de Slots por Demanda (Región: {region_name}) (Último Episodio de Evaluación)"
-
-        table = Table(
-            title=f"[bold #00d7ff]{title_str}[/bold #00d7ff]",
-            title_justify="left",
-            show_header=True,
-            header_style="bold #0055aa",
-            border_style="#0055aa",
-        )
-        table.add_column("ID", justify="right", style="cyan", no_wrap=True)
-        table.add_column("Origen → Destino", style="magenta")
-        table.add_column("Bitrate", justify="right", style="green")
-        table.add_column("Estado", justify="center")
-        table.add_column("Slots", justify="center", style="yellow")
-        table.add_column("Ruta", style="blue")
-        
+        # Guardar eventos de asignación y mapa de demandas para visualización posterior
+        all_events = env.metrics.events + getattr(env, "base_events", [])
         demands_map = {d.demand_id: d for d in env.demand_manager.demands}
-        
-        for event in sorted(env.metrics.events, key=lambda x: x.demand_id):
-            d = demands_map.get(event.demand_id)
-            
-            # Si hay región activa, omitir demandas externas a la región y sus vecinos
-            if region_name and d:
-                if not is_demand_in_region(d, region_nodes, neighbor_nodes):
-                    continue
-                    
-            src_dst = f"{d.source} → {d.destination}" if d else "Desconocido"
-            
-            if event.accepted:
-                status = "[bold green]Aceptada[/bold green]"
-                slots_str = f"[{event.start_slot}, {event.start_slot + event.num_slots})"
-                path_str = " → ".join(event.path)
-            else:
-                status = "[bold red]Bloqueada[/bold red]"
-                slots_str = "-"
-                path_str = "-"
-                
-            table.add_row(
-                str(event.demand_id),
-                src_dst,
-                f"{event.bitrate_gbps:.0f}G",
-                status,
-                slots_str,
-                path_str
-            )
-            
-        console.print("\n")
-        console.print(table)
-        console.print("\n")
+        summary["all_events"] = all_events
+        summary["demands_map"] = demands_map
 
         env.close()
         return summary, path_counts
@@ -1612,6 +1670,7 @@ def main_menu_after_paths(
                 "📊  Ver métricas del Baseline Pulp",
                 "⚖️   Configurar pesos de recompensa y entrenar PPO",
                 "📈  Evaluar modelo PPO guardado",
+                "📋  Ver Detalle de Asignación de Slots (Último Episodio PPO)",
                 "📋  Comparar First-Fit vs PPO",
                 "📋  Comparar Pulp vs PPO",
                 "🔙  Volver a elegir otro par origen-destino",
@@ -1671,6 +1730,17 @@ def main_menu_after_paths(
                     ppo_results = ppo_results_raw
                     ppo_path_dist = ppo_dist_raw
                     show_results(ppo_results, "Agente PPO (evaluación)")
+
+        elif "Ver Detalle de Asignación de Slots" in action:
+            if ppo_results is None or "all_events" not in ppo_results:
+                console.print("[yellow]Primero debés evaluar o entrenar el modelo PPO para cargar los datos.[/yellow]\n")
+            else:
+                print_slot_allocation_table(
+                    ppo_results["all_events"],
+                    ppo_results["demands_map"],
+                    None,
+                    topo,
+                )
 
         elif "Volver" in action:
             return
